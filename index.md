@@ -16,26 +16,50 @@ System diagram
 
 Prompt Processing outputs originate inside Prompt Processing worker pods.  The
 workers transfer the outputs to a central Ceph S3 file store in the embargo
-rack.  The workers then send a Kafka message to notify the [Prompt Processing
-Butler Writer](https://dmtn-310.lsst.io/) service that the datasets are
-available for ingestion.  The Prompt Processing Butler Writer batches up the
-messages from the workers, then inserts records for the datasets into the
-Butler database.
+rack.  The workers then send a Kafka message to notify the Prompt Processing
+Butler Writer service that the datasets are available for ingestion.
 
-This tech note proposes modifying the Prompt Processing Butler Writer to log
-ingested datasets to another Kafka topic. A new service, the Prompt Publication
-Service, would use that Kafka topic as the source of truth to generate the list
-of datasets available for unembargo and publication.
+The [Prompt Processing Butler Writer](https://github.com/lsst-dm/prompt_processing_butler_writer)
+([DMTN-310](https://dmtn-310.lsst.io/)) batches up the messages from the Prompt
+Processing workers, then inserts records for the datasets into the Butler
+database.  After ingesting each batch of datasets into the Butler repository,
+Prompt Processing Butler Writer sends a Kafka message containing the list of
+datasets included in the batch.
 
-The Prompt Publication Service will be responsible for transferring datasets
+A critical part of Prompt Processing's design is that it handles each detector
+for each visit independently.  Downstream services must do any work required to
+consolidate data into complete visits (with all detectors), or
+per-observing-day catalogs.
+
+[Rollup Processing](https://github.com/lsst-dm/rollup_processing) creates
+consolidated `visitSummary` and `visit_geometry` datasets after all the
+detectors for a given visit have been processed.  This is not yet integrated
+with Prompt Publication, but in the future it will send a Kafka message
+to notify Prompt Publication that these datasets are available.
+
+The Prompt Publication Service is responsible for transferring datasets
 from the `embargo` repository to two USDF Butler repositories: `/repo/main` and
-`prompt_prep`.  It will publish the datasets to repositories in Google Cloud
-for delivery to end users, and expire them when they are no longer needed.
+`prompt_prep`.  It publishes the datasets to repositories in Google Cloud
+for delivery to end users, and expires them when they are no longer needed.
+It maintains a state database, separate from the Butler databases, tracking
+where datasets are in their lifecycle.
 
-Butler server at Google Cloud will serve a Butler repository to end users.
-The Butler database for this repository will be hosted in AlloyDB in the
-cloud.  The artifact files will be hosted at USDF in Weka, and served to
-end users via the Weka S3 gateway.
+Butler Server at Google Cloud serves the Butler repository to end users,
+alongside the Data Previews and future annual Data Releases.  The Butler
+database for this repository is hosted using AlloyDB at Google Cloud.  The
+artifact files are hosted at USDF in Weka, and served to end users via the Weka
+S3 gateway.
+
+Other services will receive notifications from Prompt Publication to learn when
+new datasets are available. Prompt Publication will write these notifications
+as Kafka messages, which USDF-hosted services can consume directly.
+Microservices can be written to bridge these notifications to other consumers.
+In particular [ObsForge](https://sqr-115.lsst.io/v/DM-54488/index.html) will
+consume datasets containing visit metadata, and wants to receive its
+notifications via HTTP webhooks.
+
+Daytime Alert Processing (formerly "Catch-Up Processing") will eventually 
+provide additional datasets for Prompt Publication to publish to end-users.
 
 ### Files that will be published
 
@@ -62,6 +86,33 @@ In the short term, these scripts could be extended to also synchronize to the
 end-user repositories at Google.  We may eventually need a more regimented
 system for publication of these datasets, but it is outside the scope of this
 tech note.
+
+### Current deployment status
+
+The Prompt Publication service is currently deployed in the
+`usdfprod-prompt-processing` Kubernetes cluster at USDF, via
+[Phalanx](https://github.com/lsst-sqre/phalanx/tree/main/applications/prompt-pub).
+It has been responsible for unembargoing prompt processing outputs since the
+spring of 2026.  The full dataset lifecycle is not yet implemented --
+datasets are copied out of embargo and published, but they are not yet deleted
+automatically.
+
+The [prompt](https://rubinobs.atlassian.net/wiki/x/DYBxVQ) Butler repo is
+available for testing on [data-int.lsst.cloud](https://data-int.lsst.cloud).
+It includes datasets from December 8th, 2025 to the present, and receives new
+datasets shortly after they come out of embargo.  So far only the subset of
+[RFC-1134](https://rubinobs.atlassian.net/browse/RFC-1134) datasets that are
+generated at night time by Prompt Processing are published.
+In particular the following types of datasets are not yet handled:
+- Raws
+- Consolidated visit datasets
+- Calibrations and reference catalogs
+- Templates
+- Daytime AP outputs
+
+The visit and difference images in this repository are not yet being generated
+in the new [lsst.images format](https://images.lsst.io/) that was introduced
+with Data Preview 2 -- they are still using the legacy format.
 
 ### Existing unembargo tooling
 
